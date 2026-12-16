@@ -1,0 +1,69 @@
+name: memci comment
+
+# Runs in the context of the base repository, with a write token and the
+# MemBrowse key. It never checks out or runs code from the pull request, it only
+# reads the report that the memci workflow uploaded.
+on:
+  workflow_run:
+    workflows: [memci]
+    types: [completed]
+
+jobs:
+  # Runs for pushes to dev too: those uploads are the base that MemBrowse
+  # compares pull requests against. Only pull requests get a comment.
+  comment:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read # Download the report of the memci run.
+      contents: read
+      pull-requests: write
+    env:
+      # The MemBrowse comment is made from the uploaded report, and memci does
+      # not upload runs from forks.
+      MEMBROWSE_COMMENT: ${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    steps:
+      # Pushes to dev: upload. Pull requests from forks: post memci's comment.
+      - name: Publish with memci
+        if: env.MEMBROWSE_COMMENT != 'true'
+        uses: soypat/memci/publish@5b40520e7aa3d6bc622b00195b0cb6847e008355
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          membrowse-api-key: ${{ secrets.MEMBROWSE_API_KEY }}
+
+      # Other pull requests: upload, then post MemBrowse's comment. memci/publish
+      # always posts its own comment, so run memci directly.
+      - name: Checkout memci
+        if: env.MEMBROWSE_COMMENT == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: soypat/memci
+          ref: 5b40520e7aa3d6bc622b00195b0cb6847e008355
+          path: memci
+          persist-credentials: false
+      - name: Download report
+        if: env.MEMBROWSE_COMMENT == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: memci-report
+          path: report
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Build memci
+        if: env.MEMBROWSE_COMMENT == 'true'
+        working-directory: memci
+        run: go build -o "$RUNNER_TEMP/memci-publish" .
+      - name: Upload to MemBrowse
+        if: env.MEMBROWSE_COMMENT == 'true'
+        env:
+          MEMBROWSE_API_KEY: ${{ secrets.MEMBROWSE_API_KEY }}
+        run: |
+          "$RUNNER_TEMP/memci-publish" -publish report/memci.json -o "$RUNNER_TEMP/memci-report.md"
+      - name: Post MemBrowse comment
+        if: env.MEMBROWSE_COMMENT == 'true'
+        uses: membrowse/membrowse-action/comment-action@v1
+        with:
+          api_key: ${{ secrets.MEMBROWSE_API_KEY }}
+          commit: ${{ github.event.workflow_run.head_sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
